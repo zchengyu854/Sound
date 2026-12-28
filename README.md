@@ -18,6 +18,29 @@ uv pip install --python .venv/bin/python -r requirements-web.txt
 .venv/bin/python voice_app.py
 ```
 
+### 原生 Mac 桌面客户端（声语 · BreezeVoice）
+
+除了浏览器网页版，Apple Silicon Mac（macOS 14+）还提供原生 SwiftUI 客户端（[`mac_app/`](mac_app/README.md)）：
+
+- **顶部居中统一界面**：自适应浅色 / 深色模式，四页（对话 / 人物 / 声音 / 设置）切换清晰，右上角唯一胶囊统一管理当前语音对象、悬浮球开关与引擎状态。
+- **可拖动、类灵动岛悬浮语音球**：按 `Option + Space` 随时呼出，支持按住球体或字幕跨屏自由拖动并记忆位置；常态仅保留极光球与实时字幕，悬停或静音/报错/切换语气时平滑展开状态条与控制栏。
+- **后台自动托管**：打开 App 自动拉起本地 `.venv/bin/python voice_app.py`，退出时自动释放内存。
+
+构建与安装：
+
+```bash
+cd mac_app
+./build_app.sh
+# 首次或更新时覆盖到「应用程序」目录
+rm -rf /Applications/BreezeVoice.app && cp -R dist/BreezeVoice.app /Applications/BreezeVoice.app
+```
+
+运行全仓自动化测试（Python + 前端 JS + Mac 原生 Swift）：
+
+```bash
+./scripts/check.sh
+```
+
 ### Intel Mac
 
 Intel Mac 需要 macOS 14 或更高版本、Python 3.12、`uv` 和 Xcode 命令行工具。MLX 没有官方 Intel Mac 安装包，需要从源码构建 CPU 版本：

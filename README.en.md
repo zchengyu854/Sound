@@ -16,6 +16,29 @@ uv pip install --python .venv/bin/python -r requirements-web.txt
 .venv/bin/python voice_app.py
 ```
 
+### Native macOS Desktop Client (BreezeVoice)
+
+In addition to the web UI, Apple Silicon Macs (macOS 14+) include a native SwiftUI client ([`mac_app/`](mac_app/README.md)):
+
+- **Unified Native Interface**: Adaptive Light/Dark minimalist design with centered 4-tab navigation (Conversations / Characters / Voices / Settings) and a single top-right capsule for voice target switching, orb toggle, and engine status.
+- **Draggable Dynamic-Island Floating Orb**: Press `Option + Space` anywhere to summon the always-on-top aurora orb; drag smoothly across displays with automatic position persistence, while minimal idle mode keeps only the orb and live captions visible until hovered or muted.
+- **Managed Local Backend**: Automatically starts `.venv/bin/python voice_app.py` on launch and releases memory on quit.
+
+Build and install:
+
+```bash
+cd mac_app
+./build_app.sh
+# Install or update /Applications/BreezeVoice.app
+rm -rf /Applications/BreezeVoice.app && cp -R dist/BreezeVoice.app /Applications/BreezeVoice.app
+```
+
+Run the full repository check suite (Python + frontend JS + native Swift tests):
+
+```bash
+./scripts/check.sh
+```
+
 ### Intel Mac
 
 Intel Macs require macOS 14 or later, Python 3.12, `uv`, and Xcode Command Line Tools. MLX has no official Intel Mac wheel, so build its CPU backend from source:
