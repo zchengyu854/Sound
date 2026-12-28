@@ -109,6 +109,16 @@ check("one second of calibration finishes without generating a turn", () => {
   assert.strictEqual(vad.phase, "idle");
 });
 
+check("fast preset needs 24 quiet frames and resets on resumed speech", () => {
+  const vad = new VoiceVad({endMs: 480});
+  for (let i = 0; i < 30; i++) vad.push(frame(2000));
+  for (let i = 0; i < 23; i++) assert.equal(vad.push(frame(0)), null);
+  vad.push(frame(2000));
+  for (let i = 0; i < 23; i++) assert.equal(vad.push(frame(0)), null);
+  assert.equal(vad.push(frame(0)), "end");
+  assert.equal(vad.resultSilenceMs, 480);
+});
+
 check("slow-pause settings apply at the next utterance boundary", () => {
   const vad = new VoiceVad();
   for (let i = 0; i < 30; i++) vad.push(frame(2000));

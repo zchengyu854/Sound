@@ -3,6 +3,7 @@ import io
 import os
 import threading
 import wave
+import zlib
 
 from fastapi import HTTPException
 
@@ -75,6 +76,7 @@ class Whisper:
 
     def transcribe(self, samples):
         import numpy as np
+        duration = len(samples) / 2 / 16000.0
         result = self.model.generate(np.frombuffer(samples, dtype="<i2").astype(np.float32) / 32768,
                                      language="zh", task="transcribe", verbose=None,
                                      temperature=0.0,
@@ -82,6 +84,26 @@ class Whisper:
         segments = result.segments or []
         if segments and all(segment.get("no_speech_prob", 0) > 0.6 for segment in segments):
             return ""
+        # Whisper pads short utterances to 30s and can hallucinate repetitions past the real
+        # audio duration. When timestamped segments extend past the utterance, trim them to
+        # in-bounds speech and recompute compression_ratio on the kept text.
+        has_timestamps = bool(segments) and all("start" in s and "end" in s for s in segments)
+        has_padding_tail = has_timestamps and any(s["end"] > duration + 0.6 for s in segments)
+        if has_padding_tail:
+            kept = [
+                s for s in segments
+                if s["start"] < duration and s["end"] <= duration + 0.6 and (s.get("text") or "").strip()
+            ]
+            if not kept:
+                return ""
+            if all(s.get("no_speech_prob", 0) > 0.6 for s in kept):
+                return ""
+            text = "".join(s["text"] for s in kept).strip()
+            encoded = text.encode("utf-8")
+            ratio = len(encoded) / max(1, len(zlib.compress(encoded)))
+            if ratio > 2.4 or any(s.get("avg_logprob", 0) < -1 for s in kept):
+                raise UnreliableTranscript(text)
+            return text
         if any(segment.get("compression_ratio", 0) > 2.4 or segment.get("avg_logprob", 0) < -1 for segment in segments):
             raise UnreliableTranscript(result.text)
         return result.text

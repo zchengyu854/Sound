@@ -80,9 +80,9 @@ function fixture(voiceId, characters = [], characterId = null) {
     AudioContext: FakeContext, AudioWorkletNode: FakeNode,
     navigator: {mediaDevices: {getUserMedia: async () => ({getTracks: () => [{stop() {}}]})}},
     VoiceAudio: {Player: class {
-      constructor(changed) { this.changed = changed; this.active = false; }
+      constructor(changed, failed, observe) { this.observe = observe; this.changed = changed; this.active = false; }
       playing() { return this.active; }
-      play() { this.active = true; calls.push(["play"]); this.changed(); return Promise.resolve(); }
+      play() { this.active = true; this.observe("scheduled"); calls.push(["play"]); this.changed(); return Promise.resolve(); }
       pause(id, attempt) { this.paused = true; calls.push(["pause", id, attempt]); return Promise.resolve(true); }
       resume(id, attempt) { this.paused = false; calls.push(["resume", id, attempt]); return Promise.resolve(this.active); }
       stop() { calls.push(["stop"]); this.active = false; this.changed(); }
@@ -130,6 +130,40 @@ async function main() {
     await new Promise(resolve => setImmediate(resolve));
     return source;
   }
+
+  await check("voice timing includes endpoint silence, excludes typed replies and clears locally", async () => {
+    const f = fixture("v1");
+    let clock = 100;
+    f.win.performance = {now: () => clock};
+    await f.app.init(); await f.app.start();
+    await f.app.submitUtterance(new Int16Array(16), 16000, 700);
+    clock = 600;
+    const source = FakeEventSource.instances.at(-1);
+    source.emit({status: "complete", attempt: 1, timings: {total_ms: 450, first_audio_ms: 301, rtf: .85}});
+    const stats = f.doc.elements.get("call-stats");
+    assert.match(stats.textContent, /1200 ms/);
+    assert.match(f.doc.elements.get("turn-stats").textContent, /301 ms/);
+    f.app.stopPlayback();
+    f.doc.elements.get("manual-input").value = "测试";
+    await f.doc.elements.get("manual-send").emit("click");
+    await new Promise(resolve => setImmediate(resolve));
+    FakeEventSource.instances.at(-1).emit({status: "complete", attempt: 1, timings: {total_ms: 300}});
+    assert.match(stats.textContent, /1 次 · 中位 1200 ms/);
+    await f.doc.elements.get("clear-stats").emit("click");
+    assert.doesNotMatch(stats.textContent, /1200 ms/);
+  });
+
+  await check("diagnostic statistics require 30 samples and bound the window", async () => {
+    const Diagnostics = require("../realtime_web/diagnostics.js");
+    const doc = fakeDocument(), d = new Diagnostics(doc);
+    for (let i = 1; i <= 101; i++) {
+      d.begin(i, 0, 0);
+      d.playback(i - 1, "scheduled", 0);
+      d.playback(i, "scheduled", i);
+      if (i === 29) assert.match(doc.elements.get("call-stats").textContent, /满 30 次/);
+    }
+    assert.match(doc.elements.get("call-stats").textContent, /100 次 · 中位 52 ms · P95 96 ms/);
+  });
 
   await check("loads voices and selects URL voice_id", async () => {
     const f = fixture("v2");
@@ -389,6 +423,9 @@ async function main() {
     await f.app.init(); await f.app.start();
     assert.equal(FakeVad.last.options.calibrationMs, 1000);
     assert.equal(FakeVad.last.options.endMs, 700);
+    f.doc.elements.get("pause-preset").value = "fast";
+    FakeNode.last.port.onmessage({data: new Int16Array(320)});
+    assert.equal(FakeVad.last.options.endMs, 480);
     f.doc.elements.get("pause-preset").value = "slow";
     FakeNode.last.port.onmessage({data: new Int16Array(320)});
     assert.equal(FakeVad.last.options.endMs, 1100);

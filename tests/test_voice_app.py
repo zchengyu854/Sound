@@ -325,6 +325,18 @@ class VoiceAppTests(unittest.TestCase):
         self.assertFalse(list((self.directory / "audio").iterdir()))
         self.assertEqual(self.client.post(f"/api/conversations/{conversation['id']}/messages", json={"content": "你好"}).status_code, 503)
 
+    def test_network_oserror_during_adapter_selection_does_not_brick_storage(self):
+        service = self.app.state.service
+        conversation = self.conversation()
+        with patch.object(service, "select_voice_adapter", side_effect=ConnectionError("offline hub")):
+            task = self.finished(self.send(conversation))
+        self.assertEqual(task["status"], "audio_failed")
+        self.assertEqual(task["error_code"], "audio_generation_failed")
+        self.assertEqual(task["text_finalized"], 1)
+        health = self.client.get("/api/health").json()
+        self.assertTrue(health["accepting_tasks"])
+        self.assertIsNone(health["service_error"])
+
     def test_final_state_failure_is_visible_in_health(self):
         service = self.app.state.service
         conversation = self.conversation()
@@ -1122,12 +1134,20 @@ class RealtimeMessageTests(unittest.TestCase):
         self.assertIn("第二句！", synthesis_texts)
         self.assertIn("第三句？", synthesis_texts)
         timings = done["timings"]
-        for key in ("first_body_ms", "first_sentence_ms", "first_audio_ms", "llm_ms", "tts_ms"):
+        for key in ("first_body_ms", "first_sentence_ms", "first_audio_ms", "tts_first_pcm_ms", "llm_ms", "tts_ms"):
             self.assertIn(key, timings)
         # synthesize() reports seconds per sentence; duration must not be divided again.
         self.assertAlmostEqual(done["duration"], 9.0, places=3)
         self.assertIsNotNone(timings["rtf"])
         self.assertLess(timings["rtf"], 10)
+
+    def test_realtime_tail_has_latency_and_preserves_truncation_warning(self):
+        self.engine.warning = "音频可能截断"
+        with patch.object(self.app.state.service, "reply", return_value=("未加标点", "文字达到上限")):
+            done = self.finished(self.send_mode(self.conversation()))
+        self.assertEqual(done["warning"], "文字达到上限 音频可能截断")
+        self.assertIsNotNone(done["timings"]["first_sentence_ms"])
+        self.assertLessEqual(done["timings"]["tts_first_pcm_ms"], done["timings"]["first_audio_ms"])
 
     def test_realtime_idempotency_checks_mode(self):
         conversation = self.conversation()
@@ -1264,18 +1284,18 @@ class DepthModeTests(unittest.TestCase):
         self.assertEqual(depth_mode("  Compiled "), "compiled")
         self.assertEqual(depth_mode("CACHED"), "cached")
 
-    def test_unknown_values_fall_back_to_cached(self):
+    def test_unknown_values_fall_back_to_compiled(self):
         for value in ("native", "", "   ", "fast", "compiled2", 3, True):
-            self.assertEqual(depth_mode(value), "cached", value)
+            self.assertEqual(depth_mode(value), "compiled", value)
 
     def test_environment_is_used_when_no_value_is_given(self):
         with patch.dict(os.environ, {"BREEZE_DEPTH_MODE": "compiled"}):
             self.assertEqual(depth_mode(), "compiled")
         with patch.dict(os.environ, {"BREEZE_DEPTH_MODE": "garbage"}):
-            self.assertEqual(depth_mode(), "cached")
+            self.assertEqual(depth_mode(), "compiled")
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("BREEZE_DEPTH_MODE", None)
-            self.assertEqual(depth_mode(), "cached")
+            self.assertEqual(depth_mode(), "compiled")
 
 
     def test_engine_receives_the_configured_mode(self):
@@ -1305,8 +1325,8 @@ class DepthModeTests(unittest.TestCase):
         with patch("breezetts2_mac_fast.FastDepth", FakeDepth), \
                 patch.dict(os.environ, {"BREEZE_DEPTH_MODE": "nonsense"}):
             engine.attach_depth("model-b")
-        self.assertEqual(created[-1], ("model-b", "cached"))
-        self.assertEqual(engine.depth_mode, "cached")
+        self.assertEqual(created[-1], ("model-b", "compiled"))
+        self.assertEqual(engine.depth_mode, "compiled")
 
 
 class StreamingFramesTests(unittest.TestCase):
@@ -1330,6 +1350,138 @@ class StreamingFramesTests(unittest.TestCase):
     def test_environment_is_used(self):
         with patch.dict(os.environ, {"BREEZE_STREAMING_FRAMES": "6"}):
             self.assertEqual(streaming_frames(), 6)
+
+
+class DynamicToneTests(unittest.TestCase):
+    def test_stream_filter_strips_split_emotion_tags_and_preserves_other_brackets(self):
+        from sentence_tone import ToneTagStreamFilter, strip_and_parse_tone_segments
+
+        filt = ToneTagStreamFilter()
+        chunks = ["[", "调", "侃]你来", "啦！[温柔", "]快坐", "[非标签]好吗？"]
+        emitted = []
+        for ch in chunks:
+            emitted.extend(filt.feed(ch))
+        emitted.extend(filt.flush())
+
+        text = "".join(piece for piece, _ in emitted)
+        self.assertEqual(text, "你来啦！快坐[非标签]好吗？")
+        tags = [tag for piece, tag in emitted if piece]
+        self.assertEqual(tags[0], "调侃")
+        self.assertIn("温柔", tags)
+
+        clean, segments = strip_and_parse_tone_segments("[调侃]嘴上哄得挺好。[温柔]早点休息吧。")
+        self.assertEqual(clean, "嘴上哄得挺好。早点休息吧。")
+        self.assertEqual(len(segments), 2)
+        self.assertIn("调侃", segments[0][1])
+        self.assertIn("轻声", segments[1][1])
+
+    def test_auto_and_custom_tone_settings_work_end_to_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recorded = []
+
+            class ToneRecordingEngine:
+                sample_rate = 24000
+                supports_tone_options = True
+
+                def load(self):
+                    pass
+
+                def close(self):
+                    pass
+
+                def synthesize(self, text, reference, transcript, target, check=lambda: None, on_pcm=None, *,
+                               instruct=None, cfg_scale=None, random_seed=False):
+                    recorded.append((text, instruct, cfg_scale, random_seed))
+                    target.write_bytes(wav_bytes(1.0))
+                    if on_pcm:
+                        on_pcm(b"\x00\x00" * 480)
+                    return 1.0, ""
+
+                def synthesize_segments(self, segments, reference, transcript, target, check=lambda: None, on_pcm=None, *,
+                                        cfg_scale=None, random_seed=False):
+                    for sentence, inst in segments:
+                        recorded.append((sentence, inst, cfg_scale, random_seed))
+                    target.write_bytes(wav_bytes(1.0))
+                    if on_pcm:
+                        on_pcm(b"\x00\x00" * 480)
+                    return 1.0, ""
+
+            app = create_app(
+                directory,
+                engine=ToneRecordingEngine(),
+                reply=lambda history: ("[调侃]你今天怎么才回来？[温柔]快歇会儿吧。", ""),
+            )
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                voice = client.post(
+                    "/api/voices",
+                    data={"name": "测试音色", "transcript": "这是参考原声"},
+                    files={"recording": ("ref.wav", wav_bytes(4.0), "audio/wav")},
+                ).json()
+                vid = voice["id"]
+
+                # Switch to auto emotion mode + 2.0 CFG
+                patch_resp = client.patch(
+                    f"/api/voices/{vid}/tone",
+                    json={"tone_preset": "auto", "tone_cfg": 2.0},
+                )
+                self.assertEqual(patch_resp.status_code, 200, patch_resp.text)
+                self.assertEqual(patch_resp.json()["tone_preset"], "auto")
+                self.assertAlmostEqual(patch_resp.json()["tone_cfg"], 2.0)
+
+                conv = client.post("/api/conversations", json={"voice_id": vid}).json()
+                for mode in ("standard", "realtime"):
+                    recorded.clear()
+                    msg = client.post(
+                        f"/api/conversations/{conv['id']}/messages",
+                        json={"content": "我回来啦", "mode": mode},
+                    ).json()
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        current = client.get(f"/api/messages/{msg['id']}").json()
+                        if current["status"] in ("complete", "text_failed", "audio_failed"):
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(current["status"], "complete", current)
+                    self.assertNotIn("[调侃]", current["content"])
+                    self.assertNotIn("[温柔]", current["content"])
+                    self.assertEqual(current["content"], "你今天怎么才回来？快歇会儿吧。")
+                    self.assertEqual(len(recorded), 2)
+                    self.assertIn("调侃", recorded[0][1])
+                    self.assertIn("轻声", recorded[1][1])
+                    self.assertAlmostEqual(recorded[0][2], 2.0)
+                    self.assertTrue(recorded[0][3])
+
+                # Custom tone + preview
+                custom_resp = client.patch(
+                    f"/api/voices/{vid}/tone",
+                    json={"tone_preset": "custom", "tone_instruct": "压低声音神秘地说", "tone_cfg": 2.5},
+                )
+                self.assertEqual(custom_resp.status_code, 200, custom_resp.text)
+                self.assertEqual(custom_resp.json()["tone_instruct"], "压低声音神秘地说")
+                recorded.clear()
+                prev = client.post(
+                    "/api/tone/preview",
+                    json={"voice_id": vid, "text": "悄悄告诉你。", "use_voice_tone": True},
+                )
+                self.assertEqual(prev.status_code, 200, prev.text)
+                self.assertEqual(prev.json()["sentences"][0]["instruction"], "压低声音神秘地说")
+
+    def test_stream_leveler_boosts_quiet_speech_without_clipping(self):
+        import numpy as np
+        from voice_app import _StreamLeveler
+
+        leveler = _StreamLeveler(target_rms=0.185, max_gain=4.0, init_gain=1.9)
+        t = np.linspace(0, 0.3, 7200, dtype=np.float32)
+        quiet = 0.05 * np.sin(2 * np.pi * 240 * t)
+        out1 = leveler.process(quiet)
+        out2 = leveler.process(quiet)
+        rms_in = float(np.sqrt(np.mean(quiet * quiet)))
+        rms_out = float(np.sqrt(np.mean(out2 * out2)))
+        self.assertGreater(rms_out, rms_in * 2.5)
+        self.assertLessEqual(float(np.max(np.abs(out2))), 0.95)
+        # Loud spikes are soft-limited below ceiling
+        spike = np.array([1.2, -1.5, 0.1] * 100, dtype=np.float32)
+        self.assertLessEqual(float(np.max(np.abs(leveler.process(spike)))), 0.941)
 
 
 if __name__ == "__main__":

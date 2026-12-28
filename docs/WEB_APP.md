@@ -205,7 +205,7 @@ SQLite 迁移分别在增加人物和候选表前生成 `before-characters-<uuid
 
 ### 实时语音的停顿与插话
 
-实时页增加「正常停顿」（700 ms）和「慢速表达」（1100 ms），参数在下一段录音开始时应用。开始监听会做约 1 秒噪声校准，检测到用户起声就提前停止校准。播放时疑似起声先暂停播放器，保留 SSE 和流式音频；短噪声结束后从原位置恢复。持续约 350 ms 人声或 2 秒无法裁决时，才停止播放、取消对应 `attempt` 并提交新发言。独立录音上下文继续保留用户声音。
+实时页提供「快速接话」（480 ms）、「正常停顿」（默认 700 ms）和「慢速表达」（1100 ms），参数在下一段录音开始时应用。开始监听会做约 1 秒噪声校准，检测到用户起声就提前停止校准。播放时疑似起声先暂停播放器，保留 SSE 和流式音频；短噪声结束后从原位置恢复。持续约 350 ms 人声或 2 秒无法裁决时，才停止播放、取消对应 `attempt` 并提交新发言。独立录音上下文继续保留用户声音。
 
 取消可带 `/api/messages/{id}/cancel?attempt=N`，过期尝试返回 409。播放器暂停期间缓冲受背压限制，流结束也等待恢复后播完才结束。页面结束、声音切换和过期回调均不能恢复已废弃实例。
 
@@ -281,7 +281,7 @@ uv pip install --python .venv-separator/bin/python -r requirements-separator.txt
 自动接话与开口打断仍保持 Mac 单进程、单模型执行线程与统一 gate；LLM 网络读取可与合成重叠，本地模型运算仍串行。
 
 ### 自动接话
-首页顶部「实时语音」进入 **`/realtime/`**（`/realtime` 跳转），并带入当前会话的人物或声音。也可在实时页选择人物或声音；人物会话沿用人物设定和记忆。点击开始后请求麦克风并开始持续监听，刷新后需重新开始。开始监听会做约 1 秒噪声校准，检测到用户起声即提前结束校准。URL 中的人物或声音由服务端校验，无效时提示并改用可用选项。浏览器端 `web/vad.js` 用约 20 ms 帧、自适应阈值、约 150 ms 起始、约 200 ms 前置缓冲、最长 30 秒、短于 0.5 秒不提交；静音结束提供「正常停顿」700 ms 与「慢速表达」1100 ms 两档，参数在下一段录音开始时生效。音频采集经 `web/realtime-worklet.js` 以约 20 ms 帧送入。说完自动识别，空文本/低可信不发送；自动发送用 `Idempotency-Key`，网络失败时用同一键重试并核对历史。识别失败可用文字输入入口；点「结束对话」会停止麦克风并取消在途回复。
+首页顶部「实时语音」进入 **`/realtime/`**（`/realtime` 跳转），并带入当前会话的人物或声音。也可在实时页选择人物或声音；人物会话沿用人物设定和记忆。点击开始后请求麦克风并开始持续监听，刷新后需重新开始。开始监听会做约 1 秒噪声校准，检测到用户起声即提前结束校准。URL 中的人物或声音由服务端校验，无效时提示并改用可用选项。浏览器端 `web/vad.js` 用约 20 ms 帧、自适应阈值、约 150 ms 起始、约 200 ms 前置缓冲、最长 30 秒、短于 0.5 秒不提交；静音结束提供 480、700、1100 ms 三档，默认 700 ms，参数在下一段录音开始时生效。音频采集经 `web/realtime-worklet.js` 以约 20 ms 帧送入。说完自动识别，空文本/低可信不发送；自动发送用 `Idempotency-Key`，网络失败时用同一键重试并核对历史。识别失败可用文字输入入口；点「结束对话」会停止麦克风并取消在途回复。
 
 ### 分句合成与打断
 实时页发送的消息带 `mode: realtime`（默认 `standard`，持久化并用于重试；升级备份回滚）。`realtime_runtime.py` 提供增量断句、有界队列（≤4 段，满时反压等待、不丢句）与轮次控制：LLM 网络读取在独立 I/O 执行器，仅正文入分句器（思考不进语音）；中文句末标点/换行优先，无标点约 80 字在合理边界切分。模型线程逐句合成，PCM 顺序写入同一 live buffer 与临时 WAV，成功后原子发布完整 WAV；每段失败不重试。SSE 在文字仍增长时即可报告音频开始，实时页收到 `synthesizing` 便开始播放；音频流按当前任务/attempt/live buffer/mode 判断可读。分别记录 LLM 首正文、首句就绪、首 PCM、分句与总耗时。
@@ -293,7 +293,7 @@ uv pip install --python .venv-separator/bin/python -r requirements-separator.txt
 - 训练效果、未训练文本试听与真人音色相似度在 Ubuntu 训练侧验收，不由有效 WAV、有限 loss 或 Mac 页面自动化测试代替。真实麦克风多轮对话、端到端首音、缓冲耗尽与停顿仍是 Mac 人工验收项。
 - 性能记录要求：固定声音与配置，冷启动与预热后分开；短、中两档中文回复，每档预热后至少 5 次，报告原始值/中位数/最大值/样本量；端到端首音以浏览器实测为准，不用服务端首 PCM 代替。预热后 RTF < 1（争取约 20% 余量）是持续播放目标，非未测承诺；若训练后声音持续 RTF ≥ 1，保留自动接话与完整生成播放并如实记录，不靠加大缓冲冒充实时输出。
 
-验证：`tests/test_realtime_runtime.py`（断句/队列/轮次）、`tests/test_vad.cjs`（校准、两档停顿、短噪声与最长录音）、`tests/test_audio_ui.cjs`（播放暂停/续播、缓冲背压、实例过期）、`tests/test_realtime_ui.cjs`（自动发送、幂等、SSE 早播、旧轮次隔离、结束回收、疑似/确认/忽略插话、过期 `attempt`）、`tests/test_voice_adapters.py`（Ubuntu 产物校验、导入回滚、原声音隔离、导入声音实际合成）、`tests/test_voice_app.py` 与 `tests/test_training_service.py`（分句合成、interrupted 终态、标准取消兼容、幂等模式校验、合成失败分类、训练产物校验和单声音校验）以及现有 Node 回归。
+验证：`tests/test_realtime_runtime.py`（断句/队列/轮次）、`tests/test_vad.cjs`（校准、三档停顿、短噪声与最长录音）、`tests/test_audio_ui.cjs`（播放暂停/续播、缓冲背压、实例过期）、`tests/test_realtime_ui.cjs`（自动发送、幂等、SSE 早播、旧轮次隔离、结束回收、疑似/确认/忽略插话、过期 `attempt`）、`tests/test_voice_adapters.py`（Ubuntu 产物校验、导入回滚、原声音隔离、导入声音实际合成）、`tests/test_voice_app.py` 与 `tests/test_training_service.py`（分句合成、interrupted 终态、标准取消兼容、幂等模式校验、合成失败分类、训练产物校验和单声音校验）以及现有 Node 回归。
 
 人工验收步骤、记录表与判定标准见 **`docs/MANUAL_TESTS.md`**；自动化覆盖范围也在其中列出，避免重复劳动。
 
@@ -314,7 +314,7 @@ uv pip install --python .venv-separator/bin/python -r requirements-separator.txt
 
 运行前应停止应用，避免两个进程同时占用 GPU；**测量期间不要跑训练或其它 GPU 任务**。本机出现过同一份代码两次测量相差约 2 倍，并发负载会直接污染结论（见下文“测量条件”）。`RTF = 合成耗时 / 音频时长`，热态中位数 ≥ 1 表示无法持续实时输出。
 
-三个可调项：`--depth-mode`（`cached` 默认 / `compiled` / `native` 对照）、`--chunk-frames`（流式每块帧数）、`--adapter`（`auto` 默认：声音带训练版本时加载 adapter；`off` 只用基座）。`--verify` 用 `verify_depth()` 做不采样的 logits 相对误差校验。应用侧对应 `BREEZE_DEPTH_MODE`（默认 `cached`）与 `BREEZE_STREAMING_FRAMES`（默认库默认 4），非法值都回退默认。
+三个可调项：`--depth-mode`（`cached` / `compiled` / `native` 对照，基准默认 `cached`）、`--chunk-frames`（流式每块帧数）、`--adapter`（`auto` 默认：声音带训练版本时加载 adapter；`off` 只用基座）。`--verify` 用 `verify_depth()` 做不采样的 logits 相对误差校验。应用侧对应 `BREEZE_DEPTH_MODE`（默认 `compiled`，实测热态 RTF 与首块均优于 `cached`，见 `docs/DELIVERY_PLAN.md` 基线）与 `BREEZE_STREAMING_FRAMES`（默认库默认 4），非法值都回退默认。
 
 **测量条件**：同一台机、同一声音、同一文本，安静环境下两次独立测量结果一致（短句 0.875 / 0.878，中句 0.826 / 0.824）。更早一次测得 1.57–1.63，当时 `pcm_chunks` 与当前一致（仅新增参数助手），最可能是同时段并发 GPU 负载所致，未能逐项证实；因此本节数字都标注条件，复测请在安静环境进行。以下历史报告的短句热态统计包含首轮冷启动，不能与修正后的热态统计直接比较。
 
@@ -356,3 +356,10 @@ node tests/test_audio_ui.cjs && node tests/test_reply_ui.cjs && node tests/test_
   realtime_runtime.py separate_vocals.py
 git diff --check
 ```
+
+
+## 2026-12-12 增量更新
+
+- 详见[交付计划与实测基线](DELIVERY_PLAN.md)。历史基准只代表当时样本。实时页默认 700 ms，另有 480 ms 快速档和 1100 ms 慢速档，从下一段生效。诊断数据仅在本页内存保存，可清空。暂停、恢复、语音排播分别满 30 次才展示各自 P95。
+- 普通聊天发送使用 Idempotency-Key。响应丢失后自动重试一次，同页同一会话未确认的相同内容可继续复用键。刷新网页后不保留待确认键。GET /api/conversations/{id}/messages 可带 after 消息 UUID，只返回本会话该位置之后的消息。非法格式返回 422，游标失效或属于另一会话返回 409，前端回退完整读取。首次加载仍取全量，后续保留可重试消息并重新同步其后的记录。
+- 设置页打开时请求 GET /api/settings/storage。只返回 generated 和 recordings 两类 WAV 文件的 count 和 bytes，不返回路径和文件名。跳过符号链接文件，不递归扫描。

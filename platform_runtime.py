@@ -57,12 +57,15 @@ def streaming_frames(value=None):
 
 
 def depth_mode(value=None):
-    """Depth-decoder mode for this process; anything unknown falls back to cached.
+    """Depth-decoder mode for this process; anything unknown falls back to compiled.
 
     `cached` reuses the intra-frame KV cache. `compiled` also compiles the whole
     frame graph: the first call pays a compilation cost, so warm numbers must be
-    measured separately. Read from BREEZE_DEPTH_MODE when `value` is None.
+    measured separately. `compiled` is the default because the measured warm cost
+    is lower than `cached` on Apple Silicon (see DELIVERY_PLAN baseline: 0.96 vs
+    0.99 RTF, 395 vs 490 ms first chunk). Read from BREEZE_DEPTH_MODE when
+    `value` is None.
     """
-    chosen = os.getenv("BREEZE_DEPTH_MODE", "cached") if value is None else value
+    chosen = os.getenv("BREEZE_DEPTH_MODE", "compiled") if value is None else value
     chosen = str(chosen).strip().lower()
-    return chosen if chosen in DEPTH_MODES else "cached"
+    return chosen if chosen in DEPTH_MODES else "compiled"

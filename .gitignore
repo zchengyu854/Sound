@@ -7,6 +7,9 @@ __pycache__/
 .playwright-cli/
 .taste-skill/
 data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 web-test-artifacts/
 llm-settings.json
 .llm-settings-*.tmp
@@ -15,3 +18,5 @@ llm-settings.json
 *.mp4
 deployment_test_*.json
 .DS_Store
+mac_app/.build/
+mac_app/dist/

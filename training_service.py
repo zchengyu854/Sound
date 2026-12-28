@@ -125,12 +125,16 @@ class Cancelled(Exception):
 
 
 def select_preview_texts(snapshot):
+    # The greeting stays first even when it appears in the training material —
+    # deliberate, pinned by test_training_preview_generates_greeting_even_when_
+    # in_training_data; the second text must be fresh, checked in both
+    # directions so a short training transcript inside a candidate also counts.
     used = ["".join(str(segment.get("transcript", "")).split())
             for segment in snapshot.get("segments", [])]
     selected = ["你好，好久不见"]
     for text in PREVIEW_TEXTS:
         normalized = "".join(text.split())
-        if not any(normalized in transcript for transcript in used):
+        if not any(normalized in transcript or transcript in normalized for transcript in used):
             selected.append(text)
             if len(selected) == 2:
                 return selected
@@ -911,6 +915,9 @@ class TrainingService:
         sources = self.store.rows("training_sources", "dataset_id=?", (dataset_id,))
         if not sources:
             raise HTTPException(422, "请先上传素材。")
+        # Progress accumulates across sources; per-source values would reset the
+        # bar to zero between sources of a multi-source dataset.
+        prepared = 0
         for source in sources:
             self.check(cancel)
             if source["status"] == "completed":
@@ -939,7 +946,8 @@ class TrainingService:
                 metadata = decode_media(raw, decoded, cancel)
                 self.store.update("training_sources", source["id"], duration=metadata["decoded_duration"], metadata=metadata)
                 clips = split_audio(decoded, segments_folder, cancel)
-                self.store.update("training_jobs", value, segments_total=len(clips), segments_done=0)
+                self.store.update("training_jobs", value, segments_total=prepared + len(clips),
+                                  segments_done=prepared)
                 for index, clip in enumerate(clips):
                     self.check(cancel)
                     segment_id = str(uuid4())
@@ -967,7 +975,8 @@ class TrainingService:
                     self.store.add_segment(dataset_id, source["id"], segment_id, clip["start"], clip["end"], text,
                                            hints, clip.get("quality_stats"))
                     pending_destination = None
-                    self.store.update("training_jobs", value, segments_done=index + 1)
+                    self.store.update("training_jobs", value, segments_done=prepared + index + 1)
+                prepared += len(clips)
                 self.store.update("training_sources", source["id"], status="completed")
             except BaseException:
                 self.store.update("training_sources", source["id"], status="failed")

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/realtime/style.css">
   <script src="/audio.js" defer></script>
   <script src="/vad.js" defer></script>
+  <script src="/realtime/diagnostics.js" defer></script>
   <script src="/realtime/app.js" defer></script>
 </head>
 <body>
@@ -33,7 +34,7 @@
     <section class="stage" id="stage" hidden>
       <div class="status" id="status" role="status" aria-live="polite">准备中</div>
       <label class="pause-setting" for="pause-preset">说话停顿
-        <select id="pause-preset"><option value="normal">正常停顿</option><option value="slow">慢速表达</option></select>
+        <select id="pause-preset"><option value="normal">正常停顿</option><option value="fast">快速接话（易抢话）</option><option value="slow">慢速表达</option></select>
         <span>下一段录音生效 · 短促声音后会续播，持续说话可打断</span>
       </label>
       <div class="conversation" id="conversation" aria-live="polite"></div>
@@ -47,6 +48,13 @@
         <div class="manual-row"><input id="manual-input" maxlength="500" placeholder="输入文字后发送"><button id="manual-send" class="small" type="button">发送</button></div>
       </div>
     </section>
+    <details class="diagnostics">
+      <summary>通话诊断</summary>
+      <div id="turn-stats"></div>
+      <p id="call-stats"></p>
+      <p>仅在本页保留最近 100 轮及各 100 次暂停和恢复。排播指浏览器安排首块音频的时刻，实际听到声音会更晚。文字输入不计入语音接话统计。更换声音或预热后可清空重测。</p>
+      <button type="button" class="quiet" id="clear-stats">清空统计</button>
+    </details>
   </div>
   <noscript>实时语音页需要启用 JavaScript；也可使用首页的按住说话。</noscript>
 </body>

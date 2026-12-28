@@ -67,6 +67,11 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIsNone(cases[0]["runs"][0]["first_audio_ms"])
             self.assertEqual(cases[0]["warm"]["first_audio_ms"]["count"], 0)
 
+    def test_empty_audio_is_reported_without_an_rtf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases, _ = bench.run_cases(FakeEngine([0]), None, None, [("短句", "你好")], 1, directory)
+            self.assertIn(" | - |", bench.markdown_report(cases))
+
     def test_markdown_report_has_both_tables(self):
         with tempfile.TemporaryDirectory() as directory:
             cases, _ = bench.run_cases(FakeEngine([2.0]), "ref.wav", "原文",
@@ -85,6 +90,17 @@ class BenchmarkTests(unittest.TestCase):
             with redirect_stderr(output):
                 bench.main(["--reference", "ref.wav", "--transcript", "原文", "--runs", "1", "--out", directory])
             self.assertIn("热态样本不足", output.getvalue())
+
+    def test_no_reference_benchmark_does_not_require_private_data(self):
+        engine = FakeEngine([2.0])
+        engine.load = lambda: None
+        engine.close = lambda: None
+        with tempfile.TemporaryDirectory() as directory, patch("voice_app.Breeze", return_value=engine):
+            bench.main(["--no-reference", "--runs", "2", "--out", directory])
+            import json
+            report = json.loads((Path(directory) / "benchmark.json").read_text())
+            self.assertIsNone(report["reference"])
+            self.assertIsNone(report["transcript"])
 
     def test_load_voice_reads_transcript_recording_and_adapter(self):
         with tempfile.TemporaryDirectory() as directory:

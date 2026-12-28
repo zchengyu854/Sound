@@ -2,12 +2,13 @@
 const $ = id => document.getElementById(id);
 const SVG = "http://www.w3.org/2000/svg";
 const ACTIVE = new Set(["queued", "thinking", "replying", "synthesizing"]);
-const TERMINAL = new Set(["complete", "text_failed", "audio_failed"]);
+const TERMINAL = new Set(["complete", "text_failed", "audio_failed", "interrupted"]);
 const state = {
   characters: [], voices: [], conversations: [], current: null, health: null, messages: [],
   signatures: new Map(), thinking: new Map(), streams: new Map(), noStream: new Set(),
   listSignature: "", voiceSignature: "", online: false, pinned: true, stopping: null
 };
+let sending = false;
 let pendingPrompt = "";
 let homePreviewSignature = "";
 let indexSignature = "";
@@ -56,7 +57,10 @@ async function api(path, {timeoutMs = 30000, ...options} = {}) {
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`/api/${path}`, {...options, signal: controller.signal});
-    const data = await response.json();
+    const data = await response.json().catch(error => {
+      if (response.ok) throw error;
+      return {};
+    });
     if (!response.ok) {
       const error = new Error(typeof data.detail === "string" ? data.detail : "输入不符合要求，请检查后重试。");
       error.status = response.status;
@@ -338,7 +342,7 @@ function renderHealth() {
   const available = state.online && !!state.current && health?.model_status === "ready" && health?.llm_configured && !health?.busy && !pending && !failedText;
   const recording = recorder.phase !== "idle";
   $("message-input").disabled = recording;
-  $("send").disabled = !available || recording || !$("message-input").value.trim();
+  $("send").disabled = sending || !available || recording || !$("message-input").value.trim();
   $("record").disabled = recorder.phase === "transcribing" || (!recording && (!recorder.supported || !state.current || !state.online || health?.stt_status !== "ready" || health?.busy || pending || !!$("message-input").value));
   $("record").textContent = recorder.phase === "recording" ? "松开识别" : recorder.phase === "transcribing" ? "正在识别…" : "按住说话";
   $("record").setAttribute("aria-pressed", String(recording));
@@ -641,15 +645,39 @@ async function newConversation(selection) {
   await selectConversation(conversation.id);
   return conversation.id;
 }
+// Failed audio can be retried even after newer turns. Only skip a settled prefix.
+function settledPrefix(messages) {
+  const firstMutable = messages.findIndex(row => row.role === "assistant" &&
+    (!row.finished_at || !["complete", "interrupted"].includes(row.status)));
+  return firstMutable < 0 ? messages.length : firstMutable;
+}
+
+async function loadHistory(selected, previous) {
+  const path = `conversations/${selected}/messages`;
+  const count = settledPrefix(previous);
+  if (count) {
+    try {
+      const changes = await api(`${path}?after=${previous[count - 1].id}`);
+      return previous.slice(0, count).concat(changes);
+    } catch (error) {
+      if (error.status !== 409) throw error;
+    }
+  }
+  return api(path);
+}
+
+let refreshVersion = 0;
 async function refresh() {
+  const version = ++refreshVersion;
   const greeting = $("home-greeting");
   const text = greetingText();
   if (greeting.textContent !== text) greeting.textContent = text;
   const selected = state.current;
   try {
     const [health, voices, conversations, messages, characters] = await Promise.all([
-      api("health"), api("voices"), api("conversations"), selected ? api(`conversations/${selected}/messages`) : Promise.resolve([]), api("characters")
+      api("health"), api("voices"), api("conversations"), selected ? loadHistory(selected, state.messages) : Promise.resolve([]), api("characters")
     ]);
+    if (version !== refreshVersion) return;
     state.health = health; state.characters = characters; state.voices = voices; state.conversations = conversations; state.online = true;
     showStartupIntro(health.startup_id);
     if (selected === state.current) {
@@ -666,6 +694,7 @@ async function refresh() {
     if ($("summary-dialog").open) await loadSummary();
     if ($("evolution-dialog").open) await loadEvolution();
   } catch (error) {
+    if (version !== refreshVersion) return;
     state.online = false;
     renderHealth();
   }
@@ -730,6 +759,16 @@ function fillLlmSettings(settings) {
   $("llm-api-key").disabled = false;
   $("llm-clear-key").checked = false;
 }
+async function loadAudioStorage() {
+  const note = $("audio-storage");
+  note.textContent = "正在统计…";
+  try {
+    const {generated, recordings} = await api("settings/storage");
+    const describe = item => item.count + " 条，" + (item.bytes / 1048576).toFixed(1) + " MiB";
+    note.textContent = "合成语音 " + describe(generated) + " · 参考录音 " + describe(recordings);
+  } catch (error) { note.textContent = error.message; }
+}
+
 async function loadLlmSettings() {
   if (llmSettingsBusy) return;
   llmSettingsBusy = true;
@@ -811,6 +850,7 @@ $("top-status").addEventListener("click", openLocalStatus);
 $("nav-settings").addEventListener("click", () => {
   if ($("settings-dialog").open) return;
   $("settings-dialog").showModal();
+  void loadAudioStorage();
   loadLlmSettings();
 });
 $("brand-home").addEventListener("click", () => {
@@ -917,6 +957,25 @@ $("chat-form").addEventListener("submit", async event => {
   catch (error) { $("chat-error").textContent = error.message; }
   finally { button.disabled = false; }
 });
+const uncertainSends = new Map();
+async function sendStandard(selected, content) {
+  // Keep the same key for a manual retry if both acknowledgements were lost.
+  const previous = uncertainSends.get(selected);
+  const key = previous?.content === content ? previous.key : crypto.randomUUID();
+  const request = {method: "POST", headers: {"Content-Type": "application/json", "Idempotency-Key": key},
+    body: JSON.stringify({content})};
+  uncertainSends.set(selected, {content, key});
+  const path = `conversations/${selected}/messages`;
+  try {
+    await api(path, request);
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) uncertainSends.delete(selected);
+    if (error.status || selected !== state.current) throw error;
+    await api(path, request);
+  }
+  uncertainSends.delete(selected);
+}
+
 let startingHomeConversation = false;
 $("composer").addEventListener("submit", async event => {
   event.preventDefault();
@@ -945,15 +1004,18 @@ $("composer").addEventListener("submit", async event => {
       start.disabled = false;
     }
   }
-  if ($("send").disabled) return;
+  if (sending || $("send").disabled) return;
   const selected = state.current;
+  sending = true;
   $("send").disabled = true;
   try {
-    await post(`conversations/${selected}/messages`, {content});
-    if (selected === state.current) { $("message-input").value = ""; autosizeInput(); }
+    await sendStandard(selected, content);
+    if (selected !== state.current) return;
+    if ($("message-input").value.trim() === content) { $("message-input").value = ""; autosizeInput(); }
     state.pinned = true;
     await refresh();
-  } catch (error) { toast(error.message); renderHealth(); }
+  } catch (error) { toast(error.message); }
+  finally { sending = false; renderHealth(); }
 });
 $("stop").addEventListener("click", async () => {
   const message = activeMessage();

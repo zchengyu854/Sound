@@ -31,7 +31,8 @@ global.AudioContext = class {
 
 async function main() {
   let sent = false, streamReads = 0, finish;
-  const player = new VoiceAudio.Player(() => {}, error => failures.push(error));
+  const observations = [];
+  const player = new VoiceAudio.Player(() => {}, error => failures.push(error), kind => observations.push(kind));
   assert.equal(contexts.length, 0);
   global.fetch = async path => {
     if (path.includes("/stream")) {
@@ -46,6 +47,7 @@ async function main() {
   };
   const playing = player.play("message", 1);
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(observations, ["scheduled"]);
   assert.equal(starts.length, 1, "first audio must be scheduled before stream EOF");
   assert.equal(player.playing("message"), true);
   assert.equal(streamReads, 1);
@@ -92,6 +94,21 @@ async function main() {
   assert.equal(pausedPlayer.current, null);
   assert.equal(await pausedPlayer.resume("pause-test", 1), false, "stopped playback cannot be revived");
   assert.deepEqual(failures, []);
+
+  const events = [];
+  let chunk = 0;
+  audioContext.fetch = async url => url.includes("/stream") ? {
+    ok: true, headers: new Map([["X-Audio-Sample-Rate", "8000"], ["X-Audio-Channels", "1"], ["X-Audio-Format", "pcm_s16le"]]),
+    body: {getReader: () => ({read: async () => {
+      chunk++;
+      if (chunk === 3) pauseContexts.at(-1).currentTime = 0.6;
+      return chunk <= 3 ? {value: new Uint8Array(3200), done: false} : {done: true};
+    }})},
+  } : {json: async () => ({status: "complete", attempt: 1})};
+  const delayedPlayer = new audioContext.VoiceAudio.Player(() => {}, error => failures.push(error), kind => events.push(kind));
+  await delayedPlayer.play("delayed", 1);
+  delayedPlayer.stop();
+  assert.deepEqual(events, ["scheduled", "gap"]);
 
   let boundedReads = 0;
   audioContext.fetch = async url => url.includes("/stream") ? {

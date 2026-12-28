@@ -14,6 +14,11 @@ class RealtimeRuntimeTests(unittest.TestCase):
         self.assertEqual(splitter.feed("上好。”再"), ["他说“早上好。”"])
         self.assertEqual(splitter.flush(), "再")
 
+    def test_blank_lines_do_not_block_the_next_ready_sentence(self):
+        splitter = SentenceSplitter()
+        self.assertEqual(splitter.feed("\n 第一段。\n\n第二段！后续"), ["第一段。", "第二段！"])
+        self.assertEqual(splitter.flush(), "后续")
+
     def test_newline_and_semicolons_split(self):
         splitter = SentenceSplitter()
         self.assertEqual(splitter.feed("第一句！第二句？"), ["第一句！", "第二句？"])

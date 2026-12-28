@@ -246,3 +246,12 @@ noscript { display: block; margin: 20px; color: var(--ink-3); font-size: 13px; }
   .topbar, .setup, .stage, .bubble, .status::before { animation: none; }
   * { transition-duration: 0s !important; }
 }
+
+.diagnostics { margin: 18px auto; color: var(--ink-2); font-size: 13px; line-height: 1.7; }
+.diagnostics summary { cursor: pointer; font-weight: 600; }
+.diagnostics[open] { padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+#turn-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 12px; margin-top: 14px; }
+#turn-stats strong { display: block; font-family: var(--mono); color: var(--blue-deep); }
+#call-stats { white-space: pre-line; font-variant-numeric: tabular-nums; }
+
+.bubble small { display: block; margin-top: 6px; color: var(--warm-deep); }

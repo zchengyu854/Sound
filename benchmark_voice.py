@@ -47,7 +47,7 @@ def markdown_report(cases):
             lines.append(f"| {case['name']} | {index} | {run['audio_seconds']:.2f} | "
                          f"{run['synthesis_ms']:.0f} | "
                          f"{'-' if run['first_audio_ms'] is None else f'{run['first_audio_ms']:.0f}'} | "
-                         f"{'-' if run['rtf'] is None else run['rtf']:.3f} |")
+                         f"{'-' if run['rtf'] is None else f'{run['rtf']:.3f}'} |")
     lines += ["", "| 用例 | 样本数 | RTF 原始值 | 中位数 | 最大值 | 首块中位数 |",
               "|---|---|---|---|---|---|"]
     for case in cases:
@@ -116,6 +116,7 @@ def run_cases(engine, reference, transcript, texts, runs, out_dir, check=lambda:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="本地 TTS 性能基准（冷/热分离，输出原始值与中位数）")
+    parser.add_argument("--no-reference", action="store_true", help="使用基座默认声音，不读取参考录音")
     parser.add_argument("--voice", help="已发布声音 UUID；从 VOICE_DATA_DIR 读取参考录音与原文")
     parser.add_argument("--reference", help="参考录音 WAV 路径（与 --transcript 同用）")
     parser.add_argument("--transcript", help="参考录音逐字原文")
@@ -137,12 +138,16 @@ def main(argv=None):
     import os
     data_dir = arguments.data_dir or os.getenv("VOICE_DATA_DIR", "data")
     model_id = None
-    if arguments.voice:
+    if arguments.no_reference:
+        if arguments.voice or arguments.reference or arguments.transcript:
+            parser.error("--no-reference 不能同时指定声音或参考素材")
+        reference, transcript, label = None, None, "基座默认声音"
+    elif arguments.voice:
         reference, transcript, label, model_id = load_voice(data_dir, arguments.voice)
     elif arguments.reference and arguments.transcript:
         reference, transcript, label = arguments.reference, arguments.transcript, Path(arguments.reference).stem
     else:
-        parser.error("需要 --voice，或同时提供 --reference 与 --transcript")
+        parser.error("需要 --no-reference、--voice，或同时提供 --reference 与 --transcript")
 
     out_dir = Path(arguments.out or f"web-test-artifacts/benchmark-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
     out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -178,7 +183,7 @@ def main(argv=None):
         engine.close()
 
     document = {"created_at": datetime.now(timezone.utc).isoformat(), "voice": label,
-                "reference": str(reference), "transcript": transcript,
+                "reference": str(reference) if reference else None, "transcript": transcript,
                 "sample_rate": sample_rate, "runs_per_case": arguments.runs,
                 "depth_mode": arguments.depth_mode, "verification": verification,
                 "adapter": adapter,
@@ -201,10 +206,9 @@ def main(argv=None):
     if any(value is None for value in medians):
         print("结论：热态样本不足，无法判断持续播放能力。", file=sys.stderr)
     elif (worst := max(medians)) >= 1:
-        print(f"结论：热态 RTF 中位数最高 {worst:.3f} ≥ 1，当前硬件无法持续实时输出；"
-              "请如实记录，不要靠加大缓冲掩盖。", file=sys.stderr)
+        print(f"结论：热态 RTF 中位数最高 {worst:.3f} ≥ 1，本次至少一档合成速度未达到播放速度。", file=sys.stderr)
     else:
-        print(f"结论：热态 RTF 中位数最高 {worst:.3f} < 1，具备持续播放余量。")
+        print(f"结论：热态 RTF 中位数最高 {worst:.3f} < 1，本次各档中位合成速度快于播放速度，仍需检查最慢轮次和实际排播。")
     return 0
 
 

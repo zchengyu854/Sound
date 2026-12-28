@@ -212,6 +212,19 @@ class AudioTests(unittest.TestCase):
             text="你好", segments=[{"no_speech_prob": 0.1, "compression_ratio": 1.0, "avg_logprob": -0.2}]))
         self.assertEqual(engine.transcribe(b"\x01\x00" * 16000), "你好")
 
+    def test_whisper_trims_zero_padding_hallucinations(self):
+        engine = Whisper()
+        # 4.0s utterance with valid speech in 0..3.8s and repetitive hallucinations in 4.8..29.6s
+        engine.model = SimpleNamespace(generate=lambda *args, **kwargs: SimpleNamespace(
+            text="你好今天天气真好字幕字幕字幕字幕",
+            segments=[
+                {"start": 0.0, "end": 3.8, "text": "你好今天天气真好", "no_speech_prob": 0.01, "compression_ratio": 4.5, "avg_logprob": -0.15},
+                {"start": 4.8, "end": 6.8, "text": "字幕by索兰娅", "no_speech_prob": 0.01, "compression_ratio": 4.5, "avg_logprob": -0.15},
+                {"start": 6.8, "end": 8.8, "text": "字幕by索兰娅", "no_speech_prob": 0.01, "compression_ratio": 4.5, "avg_logprob": -0.15},
+            ],
+        ))
+        self.assertEqual(engine.transcribe(b"\x01\x00" * (16000 * 4)), "你好今天天气真好")
+
     def test_transcription_timeout_keeps_ownership_until_exit(self):
         entered, release = threading.Event(), threading.Event()
         def blocked(samples):

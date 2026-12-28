@@ -56,6 +56,16 @@ class MainPageTests(unittest.TestCase):
             for path in paths:
                 self.assertEqual(request(path).status_code, 404, f"{method.upper()} {path}")
 
+    def test_storage_returns_only_wav_totals(self):
+        service = self.app.state.service
+        (service.audio / "private.wav").write_bytes(b"abc")
+        (service.audio / "pending.tmp").write_bytes(b"xyz")
+        (service.recordings / "source.wav").write_bytes(b"1234")
+        response = self.client.get("/api/settings/storage")
+        self.assertEqual(response.json(), {"generated": {"count": 1, "bytes": 3},
+                                           "recordings": {"count": 1, "bytes": 4}})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
     def test_realtime_page_has_separate_route_and_reachable_assets(self):
         response = self.client.get("/realtime/")
         self.assertEqual(response.status_code, 200)
@@ -67,7 +77,7 @@ class MainPageTests(unittest.TestCase):
         self.assertEqual(len(parser.ids), len(set(parser.ids)))
         self.assertFalse(parser.inline_scripts)
         self.assertEqual(set(parser.assets),
-                         {"/realtime/style.css", "/realtime/app.js", "/audio.js", "/vad.js"})
+                         {"/realtime/style.css", "/realtime/diagnostics.js", "/realtime/app.js", "/audio.js", "/vad.js"})
         for asset in parser.assets:
             result = self.client.get(asset)
             self.assertEqual(result.status_code, 200, asset)

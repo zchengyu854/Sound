@@ -5,6 +5,8 @@
 
   function createRealtime(doc, win) {
     const $ = id => doc.getElementById(id);
+    const Diagnostics = typeof module === "undefined" ? CallDiagnostics : require("./diagnostics.js");
+    const diagnostics = new Diagnostics(doc);
     const state = {
       voices: [], characters: [], voiceId: "", characterId: "", conversationId: "",
       round: 0, listening: false, playing: false, busy: false, ended: false,
@@ -16,9 +18,10 @@
     let cancelPending = null;
     let suspicion = null, playback = null;
     const now = () => (win.performance || globalThis.performance).now();
-    const pauseWindow = () => $("pause-preset")?.value === "slow" ? 1100 : 700;
+    const pauseWindow = () => ({fast: 480, normal: 700, slow: 1100})[$("pause-preset")?.value] || 700;
 
     function metric(kind, data = {}) {
+      if (kind === "pause" || kind === "resume") diagnostics.event(kind, data.response_ms);
       state.metrics.push({kind, at_ms: now(), ...data});
       if (state.metrics.length > 100) state.metrics.shift();
     }
@@ -175,10 +178,10 @@
           }
           if (result === "end" || result === "timeout") {
             const samples = current.vad.samples();
-            metric("endpoint", {preset: current.vad.resultEndMs === 1100 ? "slow" : "normal",
+            metric("endpoint", {preset: ({480: "fast", 1100: "slow"})[current.vad.resultEndMs] || "normal",
               voiced_ms: current.vad.resultVoicedMs || 0, last_voice_at_ms: now() - (current.vad.resultSilenceMs || 0)});
             state.interruption = "none";
-            if (samples?.length) void submitUtterance(samples, current.context.sampleRate);
+            if (samples?.length) void submitUtterance(samples, current.context.sampleRate, current.vad.resultSilenceMs);
           }
         };
       } finally {
@@ -349,10 +352,11 @@
       return result;
     }
 
-    async function submitUtterance(samples, rate = 16000) {
+    async function submitUtterance(samples, rate = 16000, silence) {
       if (state.busy || state.ended) return;
       const currentSession = session;
       const round = ++state.round;
+      diagnostics.begin(round, silence, now());
       state.busy = true;
       updateControls();
       try {
@@ -371,6 +375,7 @@
         body.append("recording", new win.Blob([win.VoiceAudio.encodeWav(floats)], {type: "audio/wav"}), "utterance.wav");
         const transcript = await api("transcriptions", {method: "POST", body});
         if (currentSession !== session || state.ended || round !== state.round) return;
+        diagnostics.update(round, {stt: transcript.timings?.stt_ms});
         const text = (transcript.text || "").trim();
         state.lastText = text;
         if (!text) {
@@ -431,6 +436,18 @@
       let started = false;
       const currentSession = session;
       const valid = () => currentSession === session && !state.ended && round === state.round;
+      async function recordTimings(data) {
+        // Completion can precede the final timings transaction.
+        if (!data.finished_at && !data.timings?.total_ms) {
+          await new Promise(resolve => win.setTimeout(resolve, 200));
+          if (!valid()) return;
+          try { data = await api(`messages/${messageId}`); } catch (_) { return; }
+        }
+        if (!valid() || data?.attempt !== attempt || !data.timings) return;
+        const t = data.timings;
+        diagnostics.update(round, {body: t.first_body_ms, sentence: t.first_sentence_ms,
+          tts: t.tts_first_pcm_ms, audio: t.first_audio_ms, rtf: t.rtf});
+      }
       function apply(data) {
         if (!valid()) return true;
         if (data.attempt != null && data.attempt !== attempt) {
@@ -446,6 +463,14 @@
           playAudio(messageId, data.attempt || attempt, round);
         }
         if (ACTIVE.has(data.status)) return false;
+        if (data.status === "complete") {
+          void recordTimings(data);
+          if (data.warning) {
+            const hint = doc.createElement("small");
+            hint.textContent = data.warning;
+            row.append(hint);
+          }
+        }
         if (state.activeMessageId === messageId) state.activeMessageId = "";
         updateControls();
         if (data.status === "complete" && !started) playAudio(messageId, data.attempt || attempt, round);
@@ -505,6 +530,8 @@
         }
       }, error => {
         if (error && round === state.round && !state.ended) setStatus(error);
+      }, kind => {
+        if (player === current && round === state.round && !state.ended) diagnostics.playback(round, kind, now());
       });
       player = current;
       playback = {id: messageId, attempt, round, session};
@@ -550,6 +577,7 @@
         updateControls();
         const round = ++state.round;
         const currentSession = session;
+        diagnostics.begin(round, null, now());
         message("user", text);
         void send(text, round).catch(error => {
           if (currentSession === session && !state.ended && round === state.round) setStatus(error.message);

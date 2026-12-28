@@ -288,7 +288,7 @@
     <div class="status-row"><span>聊天模型</span><strong id="local-llm">未配置</strong></div>
     <div class="status-row"><span>语音识别</span><strong id="local-stt">加载中</strong></div>
     <div class="status-row"><span>任务</span><strong id="local-busy">空闲</strong></div>
-    <p class="privacy-note">聊天文字、人物设定及相关记忆会发送至配置的 LLM；参考录音与语音合成留在本机。页面不再加载外部字体或图片，完全离线可用。</p>
+    <p class="privacy-note">聊天文字、人物设定、相关记忆和摘要会发给配置的聊天模型。录音、识别和语音合成留在本机。使用远程聊天模型时需要联网。</p>
   </dialog>
 
   <dialog id="settings-dialog" class="drawer" aria-labelledby="app-settings-title">
@@ -314,6 +314,11 @@
         <p id="llm-error" class="error" role="alert"></p>
         <button id="llm-reload" class="wide" type="button" hidden>重新读取配置</button>
       </form>
+    </section>
+    <section class="appearance-setting" aria-labelledby="audio-storage-title">
+      <h3 id="audio-storage-title">本机音频</h3>
+      <p class="form-note" id="audio-storage" role="status">正在统计…</p>
+      <p class="form-note">仅统计参考录音与生成的 WAV，不含模型、训练素材和数据库。文字、人物、记忆及摘要会按需发送给配置的聊天模型。</p>
     </section>
     <section class="appearance-setting" aria-labelledby="appearance-title">
       <h3 id="appearance-title">界面显示</h3>
@@ -364,7 +369,7 @@
       <button id="show-pending-memory" type="button" aria-controls="pending-memory" aria-pressed="false">待确认</button>
     </div>
     <section id="confirmed-memory" aria-labelledby="show-confirmed-memory">
-      <p class="dialog-intro">删除长期记忆后，下一轮对话就会停止使用这条记忆。原始聊天记录仍在会话中。</p>
+      <p class="dialog-intro">删除后，人物不再引用这条长期记忆。原始聊天记录仍会保留，近期消息中的相同内容仍可能发送给聊天模型。</p>
       <p id="confirmed-list-error" class="error" role="alert"></p>
       <div id="memory-list"></div>
       <form id="memory-form"><h3 id="memory-form-title">添加记忆</h3>

@@ -29,7 +29,7 @@ class SentenceSplitter:
     def feed(self, chunk):
         if not chunk:
             return []
-        self.buffer += chunk
+        self.buffer = (self.buffer + chunk).lstrip()
         out = []
         while True:
             segment = self._take()
@@ -53,7 +53,7 @@ class SentenceSplitter:
                 break
         if cut > 0:
             segment = text[:cut].strip()
-            self.buffer = text[cut:]
+            self.buffer = text[cut:].lstrip()
             return segment or None
         # No punctuation yet: force a cut near the limit at a reasonable spot.
         if len(text) >= self.max_chars:
@@ -64,7 +64,7 @@ class SentenceSplitter:
             else:
                 cut = self.max_chars
             segment = text[:cut].strip()
-            self.buffer = text[cut:]
+            self.buffer = text[cut:].lstrip()
             return segment or None
         return None
 

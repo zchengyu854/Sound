@@ -31,7 +31,7 @@
     return buffer;
   }
   class Player {
-    constructor(changed, failed) { this.changed = changed; this.failed = failed; this.current = null; }
+    constructor(changed, failed, observe = () => {}) { this.observe = observe; this.changed = changed; this.failed = failed; this.current = null; }
     playing(id) { return this.current?.id === id; }
     async pause(id, attempt) {
       const current = this.current;
@@ -96,8 +96,13 @@
           let offset = 0;
           for (const part of parts) { samples.set(part, offset); offset += part.length; }
           const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination);
-          current.nextTime = Math.max(current.nextTime, context.currentTime + 0.02);
-          source.start(current.nextTime); current.nextTime += length / rate; parts = []; length = 0;
+          const previousEnd = current.nextTime;
+          const start = Math.max(previousEnd, context.currentTime + 0.02);
+          source.start(start);
+          current.nextTime = start + length / rate;
+          if (!previousEnd) this.observe("scheduled");
+          else if (start - previousEnd > 0.001) this.observe("gap");
+          parts = []; length = 0;
         };
         while (this.current === current) {
           while (current.nextTime - context.currentTime > 2 && this.current === current) await new Promise(resolve => setTimeout(resolve, 20));
@@ -118,6 +123,7 @@
         if (this.current !== current) return;
         if (decoder.tail !== null) throw new Error("音频流不完整，请等待完整 WAV。");
         const status = await fetch(`/api/messages/${id}`, {signal: current.abort.signal}).then(result => result.json());
+        if (this.current !== current) return;
         if (status.status !== "complete" || status.attempt !== attempt) throw new Error("语音生成未完成，试听已停止；可重试合成。");
         schedule();
         current.complete = true;
